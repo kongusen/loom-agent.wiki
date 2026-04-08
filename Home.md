@@ -1,39 +1,104 @@
-# Loom Agent Framework Wiki
+# Loom
 
-> v0.7.0 - L2 完整 Agent 框架
+> Build stateful agents with one public `Agent` API.
 
-欢迎来到 Loom Agent Framework 的官方文档！
+Loom's public developer contract is centered on four ideas:
 
-## 快速导航
+- `AgentConfig` is the only top-level assembly object
+- `Agent` is the only top-level execution object
+- `SessionConfig` and `RunContext` are the only runtime input objects
+- tools, knowledge, policy, memory, heartbeat, runtime, and generation are all stable config objects
 
-- [快速开始](./Quick-Start.md) - 5 分钟上手
-- [核心概念](./Core-Concepts.md) - 理解架构
-- [API 参考](./API-Reference.md) - 完整 API
-- [最佳实践](./Best-Practices.md) - 生产经验
+## Import Rule
 
-## 什么是 Loom？
+- Import the main application path from `loom`
+- Import advanced config objects from `loom.config`
+- Import runtime handles and states from `loom.runtime`
 
-Loom 是基于 Agent 公理系统 v2.2 的最小化多智能体框架。
+In other words, `loom` stays narrow on purpose; extension depth lives in submodules.
 
-## 能力等级
+## Quick Start
 
-| 等级 | 能力 | 状态 |
-|------|------|------|
-| L0 | 基础 | ✅ |
-| L1 | 可续存 | ✅ |
-| L2 | 受约束 | ✅ |
-| L3 | 可验证 | 未来 |
+```python
+import asyncio
+from loom import AgentConfig, ModelRef, create_agent
 
-## 核心特性
 
-- 统一执行入口 (StepExecutor)
-- 场景约束系统
-- 边界检测响应
-- 预算化工作状态
+async def main():
+    agent = create_agent(
+        AgentConfig(
+            model=ModelRef.anthropic("claude-sonnet-4"),
+            instructions="You are a concise coding assistant.",
+        )
+    )
 
-## 版本
+    result = await agent.run("Summarize this repository")
+    print(result.output)
 
-- v0.7.0 (2026-03-26) - L2 完整
-- v0.6.6 - 四公理基础
 
-开始使用 → [快速开始](./Quick-Start.md)
+asyncio.run(main())
+```
+
+## Public Shape
+
+```text
+AgentConfig
+    └── Agent
+            ├── run(prompt, context=RunContext(...))
+            ├── stream(prompt, context=RunContext(...))
+            └── session(SessionConfig(...)) -> Session
+                                              └── start/run/stream(...)
+```
+
+## Stable Config Surface
+
+- `model`: `ModelRef`
+- `generation`: `GenerationConfig`
+- `tools`: `list[ToolSpec]`
+- `knowledge`: `list[KnowledgeSource]`
+- `policy`: `PolicyConfig`
+- `memory`: `MemoryConfig`
+- `heartbeat`: `HeartbeatConfig`
+- `safety_rules`: `list[SafetyRule]`
+- `runtime`: `RuntimeConfig`
+
+## Knowledge Flow
+
+Loom exposes a stable knowledge contract even before retrieval is fully wired into the execution engine:
+
+```python
+from loom import KnowledgeQuery, RunContext
+
+knowledge = agent.resolve_knowledge(
+    KnowledgeQuery(
+        text="What are the deployment rules?",
+        goal="Summarize deployment policy",
+        top_k=3,
+    )
+)
+
+result = await agent.run(
+    "Summarize deployment policy",
+    context=RunContext(knowledge=knowledge),
+)
+```
+
+## Navigation
+
+| I want to... | Start here |
+|---|---|
+| Get running quickly | [Getting Started](01-getting-started/README.md) |
+| Understand the public API | [API Reference](07-api-reference/README.md) |
+| See all config objects | [Configuration](07-api-reference/configuration.md) |
+| Configure providers and env vars | [Providers](07-api-reference/providers.md) |
+| Understand internal architecture | [Architecture](Architecture.md) |
+| Learn runtime internals | [Runtime](03-runtime/README.md) |
+| Learn orchestration | [Multi-Agent](04-multi-agent/README.md) |
+| Learn extension surfaces | [Ecosystem](05-ecosystem/README.md) |
+| Copy app-ready patterns | [Cookbook](09-cookbook/README.md) |
+| Compare against other frameworks | [Comparison](08-reference/comparison.md) |
+| Read the design spec | [hernss-agent-framework.md](hernss-agent-framework.md) |
+
+## Note on Older Runtime Docs
+
+If you still see references to `AgentRuntime`, `SessionHandle`, `TaskHandle`, or `RunHandle`, treat them as historical design material rather than the current public API.

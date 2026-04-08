@@ -1,152 +1,180 @@
-# Architecture
+# Loom Architecture
 
-Loom 采用组合架构，从单 Agent 到多 Agent 委派，再到全栈流水线逐层构建。
+Version: 0.7.2 | Updated: 2026-04-08
 
-## 多 Agent 委派
+## Overview
 
-父子 Agent 通过 EventBus 传播事件，协调者按领域路由任务：
+Loom now exposes one public API centered on `Agent`, while keeping the internal runtime split across context, memory, tools, safety, heartbeat, orchestration, and providers.
 
-```python
-from loom import Agent, AgentConfig, EventBus
+The key architectural rule is:
 
-bus = EventBus(node_id="root")
+- public API first
+- internal runtime second
 
-# 子 Agent
-researcher = Agent(
-    provider=provider, name="researcher",
-    config=AgentConfig(system_prompt="你是研究员", max_steps=2),
-    event_bus=bus.create_child("researcher"),
-)
-writer = Agent(
-    provider=provider, name="writer",
-    config=AgentConfig(system_prompt="你是写作者", max_steps=2),
-    event_bus=bus.create_child("writer"),
-)
+Application developers should reason about Loom as `AgentConfig -> Agent -> Session -> Run`. The deeper runtime decomposition exists to support that contract, not to replace it as a second public abstraction.
 
-# 委派执行
-r1 = await researcher.run("研究 AI Agent 记忆系统")
-r2 = await writer.run("撰写技术文章")
+The internal conceptual model is still:
 
-# 事件冒泡 — 所有子 Agent 事件汇聚到根节点
-events_log = []
-async def log_event(e): events_log.append(e.type)
-bus.on_all(log_event)
+```text
+A = ⟨C, M, L*, H_b, S, Ψ⟩
 ```
 
-## 全栈流水线
+| Symbol | Meaning | Module |
+|---|---|---|
+| `C` | Context management | `loom/context/` |
+| `M` | Memory layers | `loom/memory/` |
+| `L*` | Execution loop | `loom/runtime/loop.py` |
+| `H_b` | Heartbeat sensing | `loom/runtime/heartbeat.py` |
+| `S` | Skills, tools, plugins, MCP | `loom/tools/`, `loom/ecosystem/` |
+| `Ψ` | Safety boundaries and veto | `loom/safety/` |
 
-将所有模块组合到单个 Agent，展示完整架构：
+## Public Layer Map
 
-```python
-from loom import (
-    Agent, AgentConfig, EventBus, InterceptorChain, InterceptorContext,
-    MemoryManager, SlidingWindow, WorkingMemory,
-    ContextOrchestrator, KnowledgeBase, KnowledgeProvider,
-    ToolRegistry, define_tool, Document,
-)
+```text
+loom/__init__.py
+    └── loom/agent.py
+            ├── Agent
+            ├── create_agent()
+            └── tool()
 
-# 1. 事件总线
-bus = EventBus(node_id="main")
+loom/config.py
+    ├── AgentConfig
+    ├── ModelRef
+    ├── GenerationConfig
+    ├── PolicyConfig / ToolPolicy
+    ├── MemoryConfig
+    ├── HeartbeatConfig
+    ├── RuntimeConfig
+    ├── KnowledgeQuery / KnowledgeBundle
+    └── SafetyRule
 
-# 2. 记忆
-memory = MemoryManager(
-    l1=SlidingWindow(token_budget=100),
-    l2=WorkingMemory(token_budget=200),
-)
-
-# 3. 知识库 + Context
-kb = KnowledgeBase(embedder=embedder, vector_store=vector_store)
-await kb.ingest([Document(id="d1", content="...")])
-context = ContextOrchestrator()
-context.register(KnowledgeProvider(kb))
-
-# 4. 工具
-tools = ToolRegistry()
-tools.register(define_tool("search", "搜索", SearchParams, search_fn))
-
-# 5. 拦截器
-interceptors = InterceptorChain()
-interceptors.use(AuditInterceptor())
-
-# 6. 组装
-agent = Agent(
-    provider=provider,
-    config=AgentConfig(system_prompt="你是 AI 专家", max_steps=3),
-    name="full-stack",
-    memory=memory,
-    tools=tools,
-    context=context,
-    event_bus=bus,
-    interceptors=interceptors,
-)
-
-result = await agent.run("什么是 AI Agent?")
+loom/runtime/session.py
+    ├── SessionConfig
+    ├── Session
+    ├── RunContext
+    ├── Run
+    └── RunResult
 ```
 
-## 架构层次图
+Import layering is intentional:
 
-```
-┌─────────────────────────────────────────┐
-│              Runtime / AmoebaLoop        │
-│  ┌───────────────────────────────────┐  │
-│  │         ClusterManager            │  │
-│  │   RewardBus · LifecycleManager    │  │
-│  └───────────────────────────────────┘  │
-│  ┌───────────────────────────────────┐  │
-│  │            Agent                  │  │
-│  │  ┌─────────┐  ┌───────────────┐  │  │
-│  │  │ Memory  │  │ Interceptors  │  │  │
-│  │  │ L1/L2/L3│  │   Chain       │  │  │
-│  │  └─────────┘  └───────────────┘  │  │
-│  │  ┌─────────┐  ┌───────────────┐  │  │
-│  │  │ Tools   │  │ Context       │  │  │
-│  │  │Registry │  │ Orchestrator  │  │  │
-│  │  └─────────┘  └───────────────┘  │  │
-│  │  ┌─────────┐  ┌───────────────┐  │  │
-│  │  │EventBus │  │ Skills        │  │  │
-│  │  │Parent→  │  │ Registry      │  │  │
-│  │  └─────────┘  └───────────────┘  │  │
-│  └───────────────────────────────────┘  │
-│  ┌───────────────────────────────────┐  │
-│  │     BaseLLMProvider               │  │
-│  │     Retry + CircuitBreaker        │  │
-│  └───────────────────────────────────┘  │
-│  ┌───────────────────────────────────┐  │
-│  │     KnowledgeBase (RAG)           │  │
-│  │     Chunker → Embedder → Vector   │  │
-│  └───────────────────────────────────┘  │
-└─────────────────────────────────────────┘
+- `loom`: narrow primary application surface
+- `loom.config`: stable configuration vocabulary
+- `loom.runtime`: runtime lifecycle objects
+
+## Runtime Flow
+
+```text
+AgentConfig
+    -> Agent
+        -> Session
+            -> Run
+                -> AgentEngine
+                    -> ContextManager
+                    -> ToolGovernance / ToolExecutor
+                    -> VetoAuthority
+                    -> Heartbeat
+                    -> Provider
 ```
 
-## 错误体系
+## Public Contracts
 
-```python
-from loom import (
-    LoomError,                # 基类
-    LLMError,                 # LLM 调用错误
-    LLMRateLimitError,        # 速率限制
-    LLMAuthError,             # 认证失败
-    ToolError,                # 工具执行错误
-    ToolTimeoutError,         # 工具超时
-    AgentMaxStepsError,       # 超过最大步数
-    AuctionNoWinnerError,     # 拍卖无胜出者
-)
+### Agent Assembly
+
+`AgentConfig` is the only top-level public assembly object.
+
+Key stable config domains:
+
+- `model`: provider-backed model reference
+- `generation`: model generation controls
+- `tools`: declared `ToolSpec` list
+- `knowledge`: declarative knowledge sources
+- `policy`: governance and context
+- `memory`: session memory settings
+- `heartbeat`: watch sources and interrupt policy
+- `runtime`: limits, features, fallback behavior
+- `safety_rules`: declarative veto rules
+
+### Runtime Objects
+
+The supported public execution path is:
+
+```text
+AgentConfig -> Agent -> Session -> Run
 ```
 
-## 模块导航
+`RunContext` is the structured runtime input object. It carries:
 
-| 模块 | 文档 | Demo |
-|------|------|------|
-| Agent 核心 | [Agent](Agent) | 01 |
-| 工具系统 | [Tools](Tools) | 02 |
-| 事件总线 | [Events](Events) | 03 |
-| 拦截器 | [Interceptors](Interceptors) | 04 |
-| 记忆层级 | [Memory](Memory) | 05 |
-| 知识库 RAG | [Knowledge](Knowledge) | 06 |
-| 上下文编排 | [Context](Context) | 07 |
-| 技能系统 | [Skills](Skills) | 08 |
-| 集群拍卖 | [Cluster](Cluster) | 09-10 |
-| 弹性 Provider | [Providers](Providers) | 11 |
-| 运行时 | [Runtime](Runtime) | 12-13 |
+- `inputs`: arbitrary structured run inputs
+- `knowledge`: one aggregated `KnowledgeBundle`
+- `extensions`: future-compatible extra fields
 
-> 完整示例：[`examples/demo/14_delegation.py`](../examples/demo/14_delegation.py) | [`examples/demo/15_full_stack.py`](../examples/demo/15_full_stack.py)
+### Knowledge Contract
+
+Knowledge is now expressed through a stable request/result pair:
+
+```text
+KnowledgeQuery -> Agent.resolve_knowledge(...) -> KnowledgeBundle -> RunContext
+```
+
+This stabilizes the public retrieval contract even though the execution engine has not yet been deeply rewired around retrieval internals.
+
+## Internal Execution Boundary
+
+The public API is adapted into the internal engine here:
+
+- `loom/agent.py`: public config normalization and engine assembly
+- `loom/runtime/engine.py`: execution engine and provider calls
+- `loom/runtime/session.py`: session/run lifecycle
+
+This split matters because it lets Loom evolve internals without reopening the public API contract every time.
+
+## Architecture Reading Rule
+
+When this page describes context, loop, heartbeat, safety, or orchestration internals, treat them as implementation layers underneath the public `Agent` API.
+
+They explain how Loom works, not a second developer-facing API that applications should assemble directly.
+
+## Module Reference
+
+### `loom/agent.py`
+
+- normalizes public config objects
+- compiles public tool declarations into engine tools
+- adapts policy, heartbeat, safety, runtime, and knowledge into engine inputs
+
+### `loom/config.py`
+
+- defines all public stable config and evidence objects
+- holds the developer-facing API schema
+
+### `loom/runtime/`
+
+- `session.py`: `Session`, `Run`, `RunContext`, `RunResult`
+- `engine.py`: `AgentEngine`, provider orchestration
+- `loop.py`: reason/act/observe/delta loop
+- `heartbeat.py`: watch-source driven sensing
+
+### `loom/tools/`
+
+- registry, execution, governance, builtin tools
+
+### `loom/safety/`
+
+- veto authority, permission hooks, constraints
+
+### `loom/providers/`
+
+- provider implementations and low-level completion params
+
+## Historical Note
+
+Older documents may still refer to:
+
+- `loom/api`
+- `AgentRuntime`
+- `SessionHandle`
+- `TaskHandle`
+- `RunHandle`
+
+Treat those as historical design material, not the current public API.
